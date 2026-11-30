@@ -19,6 +19,8 @@ const CODE_TITLE = {
   red: 'красный оттенок',
   emoji: 'цветной эмодзи-значок в боте',
   inter: 'шрифт Inter',
+  select: 'нативный HTML <select> (нужен кастомный выпадающий список)',
+  dialog: 'стандартное окно браузера alert/confirm/prompt (нужна кастомная модалка или тост)',
 };
 const CODE_ORDER = Object.keys(CODE_TITLE);
 
@@ -103,6 +105,9 @@ const RE = {
   emojiVs: /[©®‼-㊙][️]/u,
   emojiPres: /\p{Emoji_Presentation}/u,
   inter: /\bInter\b/,
+  selectHtml: /<select(?=[\s>/])/i,
+  selectJsx: /<select(?=[\s>/])/,
+  dialog: /(?<![.\w])(?:(?:window|globalThis)\.)?(?:alert|confirm|prompt)\s*\(/,
 };
 
 function parseFnColor(name, args) {
@@ -180,6 +185,19 @@ function scanFile(file, text, opts) {
 
     if (RE.inter.test(ln) && (/font/i.test(ln) || /\bInter\b\s*['",;:)]/.test(ln) || /['"]Inter\b/.test(ln))) {
       add(n, 'inter', ln);
+    }
+
+    if (ext === '.html' && RE.selectHtml.test(ln)) {
+      add(n, 'select', ln);
+    } else if ((ext === '.jsx' || ext === '.tsx') && RE.selectJsx.test(ln.replace(/(?<!:)\/\/.*$/, ''))) {
+      add(n, 'select', ln);
+    }
+
+    if (ext !== '.css' && ext !== '.scss' && ext !== '.py') {
+      const codeLn = ln.replace(/(?<!:)\/\/.*$/, '');
+      if (!/\bfunction\s+(?:alert|confirm|prompt)\s*\(/.test(codeLn) && RE.dialog.test(codeLn)) {
+        add(n, 'dialog', ln);
+      }
     }
   });
   return out;

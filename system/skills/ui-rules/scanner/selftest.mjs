@@ -22,6 +22,7 @@ const has = (file, code) => hits.some((h) => h.file === file && h.code === code)
 for (const [file, code] of [
   ['color.css', 'color'], ['px.css', 'px'], ['blur.css', 'blur'], ['shadow.css', 'shadow'],
   ['gradient.css', 'gradient'], ['red.css', 'red'], ['inter.css', 'inter'], ['emoji.py', 'emoji'],
+  ['select.html', 'select'], ['select.jsx', 'select'], ['dialog.js', 'dialog'],
 ]) check(has(file, code), `не найден код ${code} в ${file}`);
 
 check(r.status === 1, `--strict должен давать 1, дал ${r.status}`);
@@ -31,6 +32,9 @@ check(has('red.css', 'red') && hits.some((h) => h.file === 'red.css' && h.line =
 check(hits.filter((h) => h.file === 'px.css').length === 1, 'в px.css ждём одну находку 13px; 0px и 1px не считаются');
 check(!hits.some((h) => h.file === 'shadow.css' && h.line === 2), 'box-shadow: none не должен находиться');
 check(hits.filter((h) => h.file === 'emoji.py').length === 2, 'в emoji.py ждём ровно 2 находки: ❌ и ✖ с селектором; чистый ✖ не считается');
+check(hits.filter((h) => h.file === 'select.html').length === 1 && hits.some((h) => h.file === 'select.html' && h.line === 2 && h.code === 'select'), 'в select.html ждём одну находку на строке 2');
+check(hits.filter((h) => h.file === 'select.jsx').length === 1 && hits.some((h) => h.file === 'select.jsx' && h.line === 6 && h.code === 'select'), 'в select.jsx ждём одну находку на строке 6 (<Select /> и комментарий не считаются)');
+check(hits.filter((h) => h.file === 'dialog.js').length === 2 && hits.some((h) => h.file === 'dialog.js' && h.line === 5 && h.code === 'dialog') && hits.some((h) => h.file === 'dialog.js' && h.line === 6 && h.code === 'dialog'), 'в dialog.js ждём ровно 2 находки на строках 5 и 6 (комментарии, function confirm и api.confirm не считаются)');
 
 const r0 = run([path.join(here, 'test-fixture')]);
 check(r0.status === 0, `без --strict выход должен быть 0, дал ${r0.status}`);

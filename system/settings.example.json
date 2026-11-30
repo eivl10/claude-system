@@ -172,7 +172,7 @@
         ]
       },
       {
-        "matcher": "mcp__jev__jev_classify|Bash|PowerShell|WebFetch|WebSearch|Agent",
+        "matcher": "Bash|PowerShell|WebFetch|WebSearch|Agent|Read|Grep|Glob|mcp__jev__.*|mcp__jcodemunch__.*|mcp__jdocmunch__.*|mcp__ccd_turn__wrap_up",
         "hooks": [
           {
             "type": "command",

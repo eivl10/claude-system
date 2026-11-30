@@ -16,6 +16,18 @@
         "timeout": 5
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "manage_task|manage_subagents|invoke_subagent|read_file|view_file|call_mcp_tool|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/agy-hooks.js pre-tool",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "*",

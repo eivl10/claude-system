@@ -32,22 +32,22 @@ const ALLOWED_SUBAGENT_TYPES = new Set([
   'opencode',
 ]);
 
-const REASON_RE = /^[ \t]*Почему не Flash:[ \t]*(новая-логика|дизайн|Flash-сбой|слово-владельца)(?![\p{L}\p{N}_-])/imu;
+const REASON_RE = /^[ \t]*Почему не (?:Гидроген|Flash):[ \t]*(новая-логика|дизайн|Гидроген-сбой|Flash-сбой|слово-владельца)(?![\p{L}\p{N}_-])/imu;
 const CLASSIFY_CLASS_RE = /classification\\*"\s*:\s*\\*"([^"\\]+)/g;
 const GRANT_CLASSES_RE = /^(claude_субагенты|opus|worker)$/i;
 
 const DENY_NO_CODE =
   'ОТКАЗ jev-gate: запуск Sonnet-субагента без строки причины. ' +
   'Тест спеки: если задание записывается как «файл, что поменять, как проверить» без слов «придумай, выбери, спроектируй» — ' +
-  'это Flash через agy-run, даже если код важный. Нужен именно Sonnet: добавь в промпт отдельную строку «Почему не Flash: <код>», ' +
-  'код из списка: новая-логика, дизайн, Flash-сбой, слово-владельца. Для новая-логика и дизайн сначала jev_classify по карточке и самой спеке, ' +
+  'это Гидроген через agy-run, даже если код важный. Нужен именно Sonnet: добавь в промпт отдельную строку «Почему не Гидроген: <код>», ' +
+  'код из списка: новая-логика, дизайн, Гидроген-сбой, слово-владельца. Для новая-логика и дизайн сначала jev_classify по карточке и самой спеке, ' +
   'не по названию задачи; каталог классов в skills/model-advisor, раздел 2.';
 
 const DENY_NO_GRANT = (code) =>
   `ОТКАЗ jev-gate: нет разрешения jev на «${code}». ` +
   'Сначала jev_classify по карточке и спеке, каталог классов в skills/model-advisor, раздел 2. ' +
-  'Разрешение дают только классы claude_субагенты и opus; если jev ответил agy_flash — отдай задачу Flash через agy-run. ' +
-  'Причина Flash-сбой или слово-владельца проходит без jev, но только если она настоящая.';
+  'Разрешение дают только классы claude_субагенты и opus; если jev ответил agy_flash — отдай задачу Гидрогену через agy-run. ' +
+  'Причина Гидроген-сбой или слово-владельца проходит без jev, но только если она настоящая.';
 
 const NUDGE_TEXT = {
   bigout:
@@ -64,6 +64,23 @@ const NUDGE_TEXT = {
     'Приёмка по диску: jev_verify или jev_gate против файла и диффа; отчёту агента и коду возврата 0 не верить.',
 };
 
+const VERIFY_READS = 3;
+const READ_TOOLS_RE = /^(Read|Grep|Glob|Bash|PowerShell|mcp__jcodemunch__(?!resolve_repo|index_).+|mcp__jdocmunch__(?!doc_resolve_repo|index_).+)$/;
+const JEV_CHECK_RE = /^mcp__jev__jev_(verify|compare|review|gate|audit)$/;
+const WRAP_UP_RE = /^mcp__ccd_turn__wrap_up$/;
+const VERIFY_EARLY_TEXT =
+  'jev-gate: в этом ходе уже было несколько чтений, а проверки jev не было. Если ответ будет с выводом (причина, что сказано в правилах, ' +
+  'коде или журнале, предложение правки) — до отправки jev_verify по дословным цитатам. Простому ответу проверка не нужна.';
+const VERIFY_FINAL_TEXT =
+  'jev-gate: перед итоговым текстом проверки jev в этом ходе не было. Есть в ответе вывод (причина, что сказано в правилах, коде или журнале, ' +
+  'предложение правки) — сначала jev_verify по дословным цитатам, потом пиши. Простому ответу проверка не нужна.';
+
+const WAKE_TEXT =
+  'Сигнал фоновой задачи, не сообщение владельца. Правило пачек, rules/ponyatno.md п. 11: принимать нечего или пачка исполнителей ' +
+  'ещё не закончила — без wrap_up, нужные вызовы делай молча, весь текст это одна строка из 3–5 слов по делу, не точка и не пустой ответ. ' +
+  'Принят кусок посреди работы — отметь в списке задач. Писать владельцу только в четырёх случаях п. 11 или по строке идущего скилла; ' +
+  'вся просьба сделана и проверена — обычный итог.';
+
 function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -78,7 +95,7 @@ function out(event, extra) {
 
 function normalizeCode(raw) {
   const l = String(raw || '').toLowerCase();
-  if (l === 'flash-сбой') return 'Flash-сбой';
+  if (l === 'гидроген-сбой' || l === 'flash-сбой') return 'Гидроген-сбой';
   if (l === 'слово-владельца') return 'слово-владельца';
   if (l === 'новая-логика') return 'новая-логика';
   if (l === 'дизайн') return 'дизайн';
@@ -132,14 +149,18 @@ function main(inp) {
     // Роль Г. Фоновая работа (UserPromptSubmit)
     if (ev === 'UserPromptSubmit') {
       const prompt = String(inp.prompt || '');
+      st.turn = { reads: 0, checked: false, early: false, final: false };
+      save();
       if (isServiceMessage(prompt) && prompt.includes('<task-notification>')) {
         const last = st.nudgedAt.bg || 0;
+        let text = WAKE_TEXT;
         if (now - last >= NUDGE_MS) {
           st.nudgedAt.bg = now;
           save();
           log({ ev: 'nudge', kind: 'bg' });
-          out(ev, { additionalContext: NUDGE_TEXT.bg });
+          text += ' ' + NUDGE_TEXT.bg;
         }
+        out(ev, { additionalContext: text });
       }
       return;
     }
@@ -187,6 +208,28 @@ function main(inp) {
       const resp = inp.tool_response;
       const s = typeof resp === 'string' ? resp : JSON.stringify(resp ?? '');
 
+      // Роль Д. Напоминание проверить вывод (25.11.2026, слово владельца). Ничего не блокирует: блокирующий хук конца хода снят 31.10.
+      // Раз на ход после VERIFY_READS чтений без проверки и ещё раз перед итогом (wrap_up), если проверки так и не было.
+      const turn = { reads: 0, checked: false, early: false, final: false, ...(st.turn || {}) };
+      let verify = null;
+      if (JEV_CHECK_RE.test(tool)) {
+        turn.checked = true;
+      } else if (READ_TOOLS_RE.test(tool)) {
+        turn.reads += 1;
+      }
+      if (!turn.checked && turn.reads >= VERIFY_READS) {
+        if (WRAP_UP_RE.test(tool) && !turn.final) {
+          turn.final = true;
+          verify = VERIFY_FINAL_TEXT;
+        } else if (!WRAP_UP_RE.test(tool) && !turn.early) {
+          turn.early = true;
+          verify = VERIFY_EARLY_TEXT;
+        }
+      }
+      st.turn = turn;
+      save();
+      if (verify) log({ ev: 'nudge', kind: 'verify', reads: turn.reads });
+
       let kind = null;
       if ((tool === 'Bash' || tool === 'PowerShell') && s.length > BIG_OUT) {
         kind = 'bigout';
@@ -196,15 +239,17 @@ function main(inp) {
         kind = 'agent';
       }
 
+      const texts = verify ? [verify] : [];
       if (kind) {
         const last = st.nudgedAt[kind] || 0;
         if (now - last >= NUDGE_MS) {
           st.nudgedAt[kind] = now;
           save();
           log({ ev: 'nudge', kind });
-          out(ev, { additionalContext: NUDGE_TEXT[kind] });
+          texts.push(NUDGE_TEXT[kind]);
         }
       }
+      if (texts.length) out(ev, { additionalContext: texts.join(' ') });
       return;
     }
 
@@ -249,7 +294,7 @@ function main(inp) {
 
       const code = normalizeCode(match[1]);
 
-      if (code === 'Flash-сбой' || code === 'слово-владельца') {
+      if (code === 'Гидроген-сбой' || code === 'слово-владельца') {
         log({ ev: 'pass', why: 'код', code });
         return;
       }
