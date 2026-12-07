@@ -108,7 +108,7 @@
         ]
       },
       {
-        "matcher": "Read|Grep|Bash|PowerShell",
+        "matcher": "Read|Grep|Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal",
         "hooks": [
           {
             "type": "command",

@@ -613,7 +613,13 @@ function mainFull(inp) {
     const st = fs.statSync(path.join(root, CARD));
     const warns = (ctx.match(/ВНИМАНИЕ:/g) || []).length;
     const msg = `Передача проекта: подана карточка «${path.basename(root)}» от ${fmt(st.mtimeMs)}, режим ${mode}${why ? '. ' + why[0].toUpperCase() + why.slice(1) : ''}${warns ? `. Предупреждений в проверках: ${warns}` : ''}.`;
-    ctx += `\n\nВ первом ответе сессии одной короткой строкой скажи владельцу, какая карточка подана (он этот текст не видит): «${msg}» Потом сразу по делу.`;
+    // Ссылка только в строке для чата: systemMessage остаётся простым текстом. Путь от рабочей папки сессии.
+    const rel = path.relative(norm(cwd), path.join(root, CARD)).replace(/\\/g, '/');
+    const target = /[\s()]/.test(rel) ? `<${rel}>` : rel;
+    const name = `«${path.basename(root)}»`;
+    const chatMsg = msg.replace(`подана карточка ${name}`, () => `подана карточка [${path.basename(root)}](${target})`);
+    ctx += `\n\nВ первом ответе сессии одной короткой строкой скажи владельцу, какая карточка подана (он этот текст не видит). Строку перепиши дословно, вместе со ссылкой: ${chatMsg} Потом сразу по делу.`;
+    ctx += `\nОткрыла потом другую карточку HANDOFF.md, например подпроекта: сразу дай владельцу кликабельную ссылку на этот файл, путём от рабочей папки, путь с пробелами в угловых скобках.`;
     return { ctx, msg };
   } catch {
     return null;

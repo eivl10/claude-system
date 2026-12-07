@@ -136,8 +136,9 @@ async function main(raw) {
   const tick = TICK_RE.exec(prompt);
   if (tick) {
     const tickT = Number(tick[1]);
-    // устарел только если после него поставлен более новый таймер (armedAt строго позже t) и было новое сообщение владельца
-    if (tickT !== st.lastUserTs && st.armedAt > tickT) {
+    // устарел, если было новое сообщение владельца и после тика поставлен более новый таймер (armedAt строго позже t),
+    // либо эта сессия видела сообщения, но сама таймер не ставила (07.12: тик прошлой сессии после /clear)
+    if (tickT !== st.lastUserTs && (st.armedAt > tickT || (st.armedAt === undefined && st.lastUserTs))) {
       log({ sid, kind: 'tick', tick: 'stale' });
       return out('Тик проверки при простое устарел: после него было сообщение владельца. Ответь одним словом «ок», инструментов не вызывай, таймер не ставь.');
     }

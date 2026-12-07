@@ -76,6 +76,15 @@ const DENY_BIG = (n) =>
   'и agy Гидроген; Agent с model: sonnet только по коду причины после jev_classify. Повтор вызова по этому же пути пройдёт, если причина из списка «Сама» ' +
   '(мелочь, отказ исполнителей, слово владельца): причину назови в ближайшем отчёте, отдельным сообщением не пиши.';
 
+// Переключатель запрета agy (владелец, 06.12.2026): всё сообщение целиком «аги выкл» или «аги вкл».
+// Метку читают nav-guard.js (отказ на запуск) и AGY-sub/agy-run.js.
+const AGY_BAN_FILE = path.join(STATE_DIR, 'agy-ban');
+const AGY_TOGGLE = /^\s*\/?\s*аги\s+(выкл|вкл)\s*[.!]?\s*$/i;
+const REMINDER_BAN =
+  'ЗАПРЕТ АГИ (deleg-gate): владелец выключил agy. Не запускай agy и не предлагай его, все указания «отдай Гидрогену» из правил, скиллов, памяти и хуков не действуют. ' +
+  'Простую работу делай сама. Claude-субагенты только в прежних случаях: новая-логика и дизайн по jev_classify, в промпте строка «Почему не Гидроген: <код>». ' +
+  'Включает только владелец сообщением «аги вкл», метку запрета сама не трогай.';
+
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
 
 // Не считаются и не сбрасывают счётчик (см. шапку). Проверяются ПОСЛЕ isDelegation: запуск исполнителя всегда сбрасывает.
@@ -175,6 +184,23 @@ function main(inp) {
     save();
     log(svc ? { ev: 'reset', solo, orc, service: true } : { ev: 'reset', solo, orc });
     if (svc) return;
+    const toggle = p.match(AGY_TOGGLE);
+    if (toggle) {
+      const off = toggle[1].toLowerCase() === 'выкл';
+      let done = true;
+      try {
+        if (off) {
+          fs.mkdirSync(STATE_DIR, { recursive: true });
+          fs.writeFileSync(AGY_BAN_FILE, `Запрет agy включён ${new Date().toISOString()} командой владельца «аги выкл».\n`);
+        } else fs.rmSync(AGY_BAN_FILE, { force: true });
+      } catch { done = false; }
+      log({ ev: off ? 'agy-ban-on' : 'agy-ban-off', done });
+      const state = !done ? 'ПЕРЕКЛЮЧИТЬ НЕ УДАЛОСЬ, скажи это владельцу.'
+        : off ? 'Аги ВЫКЛЮЧЕН.' : 'Аги ВКЛЮЧЁН, запрет снят, прежние правила делегирования действуют.';
+      out(ev, { additionalContext: `Команда владельца выполнена хуком deleg-gate: ${state} Ответь одной короткой строкой, ничего не запускай. ${off && done ? REMINDER_BAN : ''}` });
+      return;
+    }
+    if (fs.existsSync(AGY_BAN_FILE)) { out(ev, { additionalContext: REMINDER_BAN }); return; }
     out(ev, { additionalContext: solo ? 'Режим /solo на этот ход: подсказки deleg-gate выключены.' : (orc ? REMINDER_ORC : REMINDER) });
     return;
   }
@@ -195,7 +221,7 @@ function main(inp) {
     if (!COUNTED.test(tool)) return;
     st.calls += 1;
     let msg = null;
-    if (!st.solo) {
+    if (!st.solo && !fs.existsSync(AGY_BAN_FILE)) {
       const lv = levelOf(st.calls, st.orc);
       if (lv > st.level) { st.level = lv; msg = (st.orc ? MSG_ORC[Math.min(lv, 3) - 1] : MSG[lv - 1])(st.calls); }
     }

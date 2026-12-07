@@ -60,7 +60,8 @@ const LEVELS = [
 //   ВАЖНО: в caveman-reminder.ps1 метки ответа субагента умышленно НЕ продублированы: на ходе после ответа субагента оркестратор пишет отчёт владельцу, стиль там нужен.
 const SERVICE_CONTAINS = ['<task-notification>', '[SYSTEM NOTIFICATION - NOT USER INPUT]'];
 const SERVICE_ALL = [['<agent-message from=', '[Subagent hand-back]']];
-const SERVICE_STARTS = ['/idle-handoff тик', '/cache-warm тик', '<side-sessions-event>', '<ci-monitor-event>', '<<autonomous-loop', 'Another Claude session sent a message:'];
+// 30.11.2026: письмо соседней сессии приходит и одним тегом без этой приставки (журнал 26.11), добавлено начало тега.
+const SERVICE_STARTS = ['/idle-handoff тик', '/cache-warm тик', '<side-sessions-event>', '<ci-monitor-event>', '<<autonomous-loop', 'Another Claude session sent a message:', '<cross-session-message'];
 
 function isServiceMessage(prompt) {
   const p = String(prompt == null ? '' : prompt).trim();

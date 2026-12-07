@@ -168,6 +168,59 @@ function checkShell(cmd, cwd, roots) {
   return false;
 }
 
+// Запрет agy (владелец, 06.12.2026). Метка state/agy-ban; создаёт и удаляет её deleg-gate.js по командам «аги выкл» и «аги вкл».
+// Блокируется только запуск: agy в позиции команды или скрипт-запускатель. Чтение файлов, cd, git commit со словом agy проходят.
+const AGY_BAN_FILE = path.join(process.env.DELEG_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), 'agy-ban');
+const AGY_BIN = /^(agy(\.exe|\.cmd)?|agy-run(\.js)?|agy-auto\.ps1|agy-wrapper\.sh)$/i;
+const AGY_BAN_REASON =
+  'ЗАПРЕТ АГИ: владелец выключил agy. Не запускай его и не ищи обходной путь, не трогай метку запрета. ' +
+  'Сделай работу сама. Включает только владелец сообщением «аги вкл».';
+
+const baseName = (t) => String(t).split(/[\\/]/).pop();
+
+function tokens(seg) {
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|([^\s"']+)/g;
+  let m;
+  while ((m = re.exec(seg))) out.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
+  return out;
+}
+
+function isAgyLaunch(cmd, depth = 0) {
+  if (depth > 3) return false;
+  for (const seg of splitSegments(String(cmd))) {
+    const s = seg
+      .replace(/^[\s({&]+/, '')
+      .replace(/^\$[\w:]+\s*=\s*&?\s*/, '')
+      .replace(/^(?:\w+=\$\()/, '')
+      .replace(/^\$\(/, '')
+      .replace(/^(?:\w+=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, '')
+      .replace(/(^|\s)&\s+(?=\S)/g, (x, a, off) => (off === 0 ? a : '\n'));
+    if (s.includes('\n')) { if (isAgyLaunch(s, depth + 1)) return true; continue; }
+    let t = tokens(s);
+    while (t.length) {
+      const h = baseName(t[0]).toLowerCase().replace(/\.exe$/, '');
+      if (/^(nohup|exec|winpty|env|time|start|call)$/.test(h)) t = t.slice(1);
+      else if (h === 'timeout') { t = t.slice(1); while (t.length && /^(-|\d)/.test(t[0])) t = t.slice(1); }
+      else if (h === 'start-process' || h === 'saps') { t = t.slice(1); while (t.length && /^-(filepath|nonewwindow|wait|passthru)$/i.test(t[0])) t = t.slice(1); }
+      else break;
+    }
+    if (!t.length) continue;
+    if (AGY_BIN.test(baseName(t[0]))) return true;
+    const head = baseName(t[0]).toLowerCase().replace(/\.exe$/, '');
+    const args = t.slice(1);
+    if (/^(node|bash|sh|powershell|pwsh|cmd)$/.test(head)) {
+      const ci = args.findIndex((a) => /^(-c|-lc|-command|\/c|\/k)$/i.test(a));
+      if (ci >= 0 && head !== 'node') { if (isAgyLaunch(args.slice(ci + 1).join(' '), depth + 1)) return true; continue; }
+      if (head === 'node' && args.some((a) => /^(--check|-c|-e|--eval|-p|--print)$/.test(a))) continue;
+      const fi = args.findIndex((a) => /^-f(ile)?$/i.test(a));
+      const script = fi >= 0 ? args[fi + 1] : args.find((a) => !a.startsWith('-'));
+      if (script && AGY_BIN.test(baseName(script))) return true;
+    }
+  }
+  return false;
+}
+
 let raw = '';
 process.stdin.on('data', (d) => (raw += d));
 process.stdin.on('end', () => {
@@ -175,6 +228,8 @@ process.stdin.on('end', () => {
   try { inp = JSON.parse(raw); } catch { process.exit(0); }
   const tool = inp.tool_name;
   const ti = inp.tool_input || {};
+  // Раньше всех остальных проверок и вне счётчика отказов. Monitor и run_in_terminal тоже несут команду.
+  if (typeof ti.command === 'string' && fs.existsSync(AGY_BAN_FILE) && isAgyLaunch(ti.command)) deny(AGY_BAN_REASON);
   const sid = String(inp.session_id || 'nosession').replace(/[^\w-]/g, '');
   const stateFile = path.join(os.tmpdir(), `claude-nav-${sid}.json`);
   let st = { seen: [], bashDenials: 0, docNudges: 0 };
