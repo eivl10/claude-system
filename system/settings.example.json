@@ -128,6 +128,26 @@
             "command": "node <HOME>/.claude/hooks/jev-gate.js"
           }
         ]
+      },
+      {
+        "matcher": "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__jcodemunch__.*|mcp__jdocmunch__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <HOME>/.claude/hooks/deleg-gate.js"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <HOME>/.claude/hooks/deleg-gate.js"
+          }
+        ]
       }
     ],
     "PostToolUse": [

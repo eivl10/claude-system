@@ -32,7 +32,7 @@ const ALLOWED_SUBAGENT_TYPES = new Set([
   'opencode',
 ]);
 
-const REASON_RE = /^[ \t]*Почему не (?:Гидроген|Flash):[ \t]*(новая-логика|дизайн|Гидроген-сбой|Flash-сбой|слово-владельца)(?![\p{L}\p{N}_-])/imu;
+const REASON_RE = /^[ \t]*Почему не (?:Гидроген|Flash):[ \t]*(новая-логика|дизайн|Гидроген-сбой|Flash-сбой|слово-владельца|аги-выключен)(?![\p{L}\p{N}_-])/imu;
 const CLASSIFY_CLASS_RE = /classification\\*"\s*:\s*\\*"([^"\\]+)/g;
 const GRANT_CLASSES_RE = /^(claude_субагенты|opus|worker)$/i;
 
@@ -48,6 +48,15 @@ const DENY_NO_GRANT = (code) =>
   'Сначала jev_classify по карточке и спеке, каталог классов в skills/model-advisor, раздел 2. ' +
   'Разрешение дают только классы claude_субагенты и opus; если jev ответил agy_flash — отдай задачу Гидрогену через agy-run. ' +
   'Причина Гидроген-сбой или слово-владельца проходит без jev, но только если она настоящая.';
+
+// 09.12.2026: «аги-выключен» действует только при файле-метке запрета и только в режиме orc/super-orc
+// (режим берётся из состояния deleg-gate). Вне режима правило запрета прежнее: субагенты только в прежних случаях.
+const DENY_BAN_CODE =
+  'ОТКАЗ jev-gate: код «аги-выключен» действует только когда Аги выключен (есть файл-метка) и идёт режим /orc или /super-orc. ' +
+  'Иначе бери обычный код причины или делай без Sonnet-субагента.';
+const BAN_ORC_HINT =
+  ' Сейчас Аги выключен и идёт режим оркестратора: код, дизайн и новая логика — worker со строкой «Почему не Гидроген: аги-выключен», ' +
+  'разведка и прогоны — помощник с model: haiku.';
 
 const NUDGE_TEXT = {
   bigout:
@@ -99,6 +108,7 @@ function normalizeCode(raw) {
   if (l === 'слово-владельца') return 'слово-владельца';
   if (l === 'новая-логика') return 'новая-логика';
   if (l === 'дизайн') return 'дизайн';
+  if (l === 'аги-выключен') return 'аги-выключен';
   return raw;
 }
 
@@ -287,12 +297,26 @@ function main(inp) {
         });
       };
 
+      const banOrc =
+        fs.existsSync(path.join(STATE_DIR, 'agy-ban')) &&
+        !!(readJson(path.join(TMP_DIR, `claude-deleg-${sid}.json`)) || {}).orc;
+      const hint = banOrc ? BAN_ORC_HINT : '';
+
       if (!match) {
-        deny('no_code', null, DENY_NO_CODE);
+        deny('no_code', null, DENY_NO_CODE + hint);
         return;
       }
 
       const code = normalizeCode(match[1]);
+
+      if (code === 'аги-выключен') {
+        if (banOrc) {
+          log({ ev: 'pass', why: 'код', code });
+          return;
+        }
+        deny('no_ban', code, DENY_BAN_CODE);
+        return;
+      }
 
       if (code === 'Гидроген-сбой' || code === 'слово-владельца') {
         log({ ev: 'pass', why: 'код', code });
@@ -307,7 +331,7 @@ function main(inp) {
           log({ ev: 'pass', why: 'grant' });
           return;
         }
-        deny('no_grant', code, DENY_NO_GRANT(code));
+        deny('no_grant', code, DENY_NO_GRANT(code) + hint);
         return;
       }
 

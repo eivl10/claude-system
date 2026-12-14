@@ -15,6 +15,11 @@
 //   Запуск исполнителя (сброс) расширен только тулами mcp__ccd_session__start_session и mcp__opencode__delegate (они должны быть в matcher PostToolUse в settings.json);
 //   для Bash и PowerShell остаётся старое узкое правило: agy-run.js с --name или --resume, agy с --print или -p.
 //   Служебное сообщение на UserPromptSubmit (isServiceMessage из ctx-lib: уведомление фоновой задачи, тик таймера): счётчик сбрасывается как раньше, но напоминание не выводится.
+// 09.12.2026: блок в режиме оркестратора (PreToolUse): после ORC_FREE своих рабочих вызовов подряд без помощника следующий отклоняется.
+//   Рабочие: Read, Grep, Glob, Edit/Write не .md/.txt, NotebookEdit, Bash, PowerShell, jcodemunch, jdocmunch. Исключения старого skipReason здесь не действуют.
+//   Счёт — файл claude-deleg-run-<sid>.txt, строка на вызов (дозапись, чтобы параллельные вызовы не проскакивали).
+//   Обнуляют: запуск помощника, SubagentStop, новое сообщение владельца, уведомление фоновой задачи. Блок снимают «сам», /solo, /orc off.
+//   Ошибка внутри блока пропускает вызов и пишет {ev:'error'} в журнал. Нужны записи PreToolUse и SubagentStop в settings.json.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -45,7 +50,7 @@ const REMINDER_ORC =
   'Тест спеки: задание записывается как «файл, что поменять, как проверить» без слов «придумай, выбери, спроектируй» — Гидроген, даже если код важный. ' +
   'Sonnet-субагент только для новая-логика, дизайн, Гидроген-сбой или слова владельца: сперва jev_classify по карточке и спеке, в промпте строка «Почему не Гидроген: <код>», иначе хук jev-gate откажет. ' +
   '«Важный код» причиной делать самой НЕ является. Сама: правка до 10 строк, приёмка (jev, git diff --stat), брифы, спеки, HANDOFF. ' +
-  'Четвёртый свой вызов подряд без запуска исполнителя — стоп. ' +
+  'Четвёртый свой рабочий вызов подряд без запуска исполнителя хук отклонит. ' +
   'Jev вместо долгой работы: выбор исполнителя и приёмка — jev_classify и jev_verify, отбор из больше чем 5 — jev_rerank, 2–6 вариантов — jev_decide, длинный лог — jev_extract. Ответ с выводом (причина, что сказано в правилах, коде или журнале, предложение правки) — до отправки jev_verify по дословным цитатам.';
 
 const MSG = [
@@ -84,6 +89,47 @@ const REMINDER_BAN =
   'ЗАПРЕТ АГИ (deleg-gate): владелец выключил agy. Не запускай agy и не предлагай его, все указания «отдай Гидрогену» из правил, скиллов, памяти и хуков не действуют. ' +
   'Простую работу делай сама. Claude-субагенты только в прежних случаях: новая-логика и дизайн по jev_classify, в промпте строка «Почему не Гидроген: <код>». ' +
   'Включает только владелец сообщением «аги вкл», метку запрета сама не трогай.';
+
+// Кому отдавать работу: в блоке и в напоминании режима оркестратора.
+const WHO_BAN =
+  'разведка, чтение, поиск — Agent subagent_type «Explore» (Haiku); логи, прогоны, сборка, git, заливка — Agent subagent_type «general-purpose», model: haiku; ' +
+  'код, дизайн, новая логика — Agent subagent_type «worker», model: sonnet, в промпте отдельной строкой «Почему не Гидроген: аги-выключен»';
+const WHO_AGY =
+  'поиск, чтение, прогоны, код по готовой спеке — agy Гидроген через agy-run; новая логика и дизайн — Agent «worker», model: sonnet, ' +
+  'по коду причины после jev_classify';
+const REMINDER_BAN_ORC =
+  'ЗАПРЕТ АГИ, режим оркестратора (deleg-gate): agy не запускай и не предлагай. «Простую работу делай сама» здесь касается только мелочи. ' +
+  'Работу раздавай Claude-помощникам: ' + WHO_BAN + '. Сама: мелочь (до 10 строк), решения, задания, приёмка. ' +
+  'Четвёртый свой рабочий вызов подряд без запуска помощника хук отклонит. Включает Аги только владелец сообщением «аги вкл», метку запрета сама не трогай.';
+
+const ORC_FREE = 3;
+const ORC_WORK = /^(Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__jcodemunch__.+|mcp__jdocmunch__.+)$/;
+// «сам» как указание владельца, а не любое слово «сам» в тексте («бот сам перезапустится» блок не снимает).
+const SAM_VERB = '(?:сделай|делай|напиши|пиши|поправь|правь|исправь|почини|чини|работай|прочитай|проверь|разберись)';
+const SAM_RE = new RegExp(
+  '^\\s*сама?\\s*(?:[.!,:]|$)' +
+  `|(?<![\\p{L}-])(?<!не )${SAM_VERB}\\s+(?:(?:это|всё|все)\\s+)?сама?(?![\\p{L}-])` +
+  `|(?<![\\p{L}-])(?<!не )сама?\\s+(?:(?:это|всё|все)\\s+)?${SAM_VERB}(?![\\p{L}-])`, 'iu');
+
+const DENY_ORC = (ban) =>
+  `ОТКАЗ deleg-gate (режим оркестратора): уже ${ORC_FREE} своих рабочих вызова подряд без запуска помощника. Отдай работу: ${ban ? WHO_BAN : WHO_AGY}. ` +
+  'Задание помощнику пиши в .md — эта запись не считается. Помощника запустить нельзя (лимит, ошибка запуска): остановись и скажи владельцу, ' +
+  'блок снимают только его слова «сам», /solo или /orc off. Владелец задал вопрос и помощников запускать нельзя: отвечай по уже прочитанному.';
+
+function isOrcWork(tool, ti) {
+  if (!ORC_WORK.test(tool) || isDelegation(tool, ti)) return false;
+  if (/^(Write|Edit|MultiEdit)$/.test(tool) && DOC_WRITE_EXT.test(String((ti && ti.file_path) || ''))) return false;
+  // ожидание пачки помощников — не своя работа
+  if ((tool === 'Bash' || tool === 'PowerShell') && /agy-wait\.js/.test(String((ti && ti.command) || ''))) return false;
+  return true;
+}
+
+// Номер вызова в текущей серии: дозаписать свою метку и найти её место.
+function takeSlot(file) {
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  fs.appendFileSync(file, token + '\n');
+  return fs.readFileSync(file, 'utf8').split('\n').indexOf(token) + 1;
+}
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
 
@@ -155,7 +201,8 @@ function out(event, extra) {
 
 function main(inp) {
   const ev = inp.hook_event_name;
-  if (inp.agent_id || /[\\/]subagents[\\/]/.test(String(inp.transcript_path || ''))) return;
+  // SubagentStop приходит с agent_id, поэтому разбирается здесь, а не отсекается как вызов субагента.
+  if (ev !== 'SubagentStop' && (inp.agent_id || /[\\/]subagents[\\/]/.test(String(inp.transcript_path || '')))) return;
   const sid = String(inp.session_id || 'nosession').replace(/[^\w-]/g, '');
   const stFile = path.join(TMP_DIR, `claude-deleg-${sid}.json`);
   const fresh = () => ({ calls: 0, level: 0, solo: false, denied: 0, delegations: 0 });
@@ -169,12 +216,23 @@ function main(inp) {
   };
   const tool = String(inp.tool_name || '');
   const ti = inp.tool_input || {};
+  const runFile = path.join(TMP_DIR, `claude-deleg-run-${sid}.txt`);
+  const resetRun = () => { try { fs.rmSync(runFile, { force: true }); } catch (e) { log({ ev: 'error', where: 'reset-run', error: String(e.message) }); } };
+
+  // Помощник отчитался: на приёмку снова ORC_FREE вызовов.
+  if (ev === 'SubagentStop') {
+    if (st.delegations > 0) { resetRun(); log({ ev: 'helper-done' }); }
+    return;
+  }
 
   if (ev === 'UserPromptSubmit') {
     const p = String(inp.prompt || '');
     // служебное событие: режимы /solo и /orc из его текста не читаем (в уведомлении они могут быть лишь цитатой)
     const svc = isServiceMessage(p);
-    const solo = !svc && /(^|\s)\/solo(\s|$)/.test(p);
+    // «сам» и /solo действуют до следующего сообщения владельца; служебные события их не отменяют.
+    const solo = svc ? !!st.solo : (/(^|\s)\/solo(\s|$)/.test(p) || SAM_RE.test(p));
+    // таймерные тики серию не обнуляют, уведомление фоновой задачи (отчёт помощника) — обнуляет
+    if (!svc || p.includes('<task-notification>')) resetRun();
     let orc = !!st.orc;
     if (svc) { /* режим оркестратора не меняем */ }
     else if (/(^|\s)\/orc\s+off\b/i.test(p)) orc = false;
@@ -197,22 +255,26 @@ function main(inp) {
       log({ ev: off ? 'agy-ban-on' : 'agy-ban-off', done });
       const state = !done ? 'ПЕРЕКЛЮЧИТЬ НЕ УДАЛОСЬ, скажи это владельцу.'
         : off ? 'Аги ВЫКЛЮЧЕН.' : 'Аги ВКЛЮЧЁН, запрет снят, прежние правила делегирования действуют.';
-      out(ev, { additionalContext: `Команда владельца выполнена хуком deleg-gate: ${state} Ответь одной короткой строкой, ничего не запускай. ${off && done ? REMINDER_BAN : ''}` });
+      out(ev, { additionalContext: `Команда владельца выполнена хуком deleg-gate: ${state} Ответь одной короткой строкой, ничего не запускай. ${off && done ? (orc ? REMINDER_BAN_ORC : REMINDER_BAN) : ''}` });
       return;
     }
-    if (fs.existsSync(AGY_BAN_FILE)) { out(ev, { additionalContext: REMINDER_BAN }); return; }
-    out(ev, { additionalContext: solo ? 'Режим /solo на этот ход: подсказки deleg-gate выключены.' : (orc ? REMINDER_ORC : REMINDER) });
+    if (fs.existsSync(AGY_BAN_FILE)) { out(ev, { additionalContext: orc && !solo ? REMINDER_BAN_ORC : REMINDER_BAN }); return; }
+    out(ev, { additionalContext: solo ? 'Режим /solo на этот ход: подсказки и блок deleg-gate выключены.' : (orc ? REMINDER_ORC : REMINDER) });
     return;
   }
 
   if (ev === 'PostToolUse') {
     if (tool === 'Skill' && ORC_SKILL.test(String(ti.skill || ''))) {
-      if (!st.orc) { st.orc = true; save(); log({ ev: 'orc-on', via: 'skill' }); }
+      if (!st.orc) {
+        st.orc = true; save(); resetRun(); log({ ev: 'orc-on', via: 'skill' });
+        if (!st.solo && fs.existsSync(AGY_BAN_FILE)) out(ev, { additionalContext: REMINDER_BAN_ORC });
+      }
       return;
     }
     if (isDelegation(tool, ti)) {
       st.calls = 0; st.level = 0; st.denied = 0; st.delegations += 1;
       save();
+      resetRun();
       log({ ev: 'delegation', tool });
       return;
     }
@@ -232,6 +294,20 @@ function main(inp) {
 
   if (ev === 'PreToolUse') {
     if (st.solo) return;
+    if (st.orc && isOrcWork(tool, ti)) {
+      try {
+        const n = takeSlot(runFile);
+        if (n > ORC_FREE) {
+          const ban = fs.existsSync(AGY_BAN_FILE);
+          log({ ev: 'deny-orc', n, tool, ban });
+          out(ev, { permissionDecision: 'deny', permissionDecisionReason: DENY_ORC(ban) });
+          return;
+        }
+      } catch (e) {
+        log({ ev: 'error', where: 'orc-block', tool, error: String(e.message) });
+        return;
+      }
+    }
     if (st.orc && BIGWRITE && /^(Write|Edit|MultiEdit)$/.test(tool)) {
       const fp = String(ti.file_path || '');
       const n = writeSize(tool, ti);
@@ -257,5 +333,14 @@ function main(inp) {
 }
 
 let raw = '';
+process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => (raw += d));
-process.stdin.on('end', () => { try { main(JSON.parse(raw)); } catch {} });
+process.stdin.on('end', () => {
+  try { main(JSON.parse(raw)); } catch (e) {
+    // вызов не блокируется (пустой вывод, код 0), но сбой виден в журнале
+    try {
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      fs.appendFileSync(path.join(STATE_DIR, 'deleg-log.jsonl'), JSON.stringify({ ts: new Date().toISOString(), ev: 'error', where: 'main', error: String((e && e.message) || e) }) + '\n');
+    } catch {}
+  }
+});
